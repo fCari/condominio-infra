@@ -1,0 +1,75 @@
+name: application
+# Pipeline 2 · Aplicación: test → build → Trivy (bloquea CRITICAL) → push ECR (tag = SHA) → deploy ECS → verificar salud.
+# Cualquier paso fallido detiene la cadena (needs:) y NO se despliega.
+on:
+  push:
+    branches: [main]
+    paths: ["backend/**", "frontend/**", "Dockerfile", "docker/**", "scripts/deploy.sh", ".github/workflows/application.yml"]
+  workflow_dispatch:
+
+permissions:
+  id-token: write
+  contents: read
+
+env:
+  AWS_REGION: us-east-1
+  TAG: ${{ github.sha }}
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: make lint
+      - run: make test        # Go (unit + handlers + integración S3/LocalStack) y Angular, en contenedores
+      - run: make test-e2e    # consultar → subir → sincronizar → repetir
+
+  build-scan-push:
+    needs: test
+    runs-on: ubuntu-24.04
+    outputs:
+      image: ${{ steps.meta.outputs.image }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - name: Build (misma imagen que `make build`)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          load: true
+          tags: condo-assistant:${{ env.TAG }}
+          build-args: |
+            VERSION=${{ env.TAG }}
+            COMMIT_SHA=${{ env.TAG }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - name: Trivy (falla si hay CRITICAL)
+        run: make scan IMAGE=condo-assistant TAG=${{ env.TAG }}
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+      - id: login
+        uses: aws-actions/amazon-ecr-login@v2
+      - id: meta
+        run: |
+          IMAGE="${{ steps.login.outputs.registry }}/${{ vars.ECR_REPOSITORY }}:${{ env.TAG }}"
+          docker tag condo-assistant:${{ env.TAG }} "$IMAGE"
+          docker push "$IMAGE"
+          echo "image=$IMAGE" >> "$GITHUB_OUTPUT"
+
+  deploy:
+    needs: build-scan-push
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+      - name: Registrar task definition, actualizar servicio, esperar y verificar
+        env:
+          CLUSTER: ${{ vars.ECS_CLUSTER }}
+          SERVICE: ${{ vars.ECS_SERVICE }}
+          IMAGE: ${{ needs.build-scan-push.outputs.image }}
+        run: ./scripts/deploy.sh

@@ -1,0 +1,3 @@
+ignored:
+  - DL3018   # pin de paquetes apk (imágenes de desarrollo)
+  - DL3059   # múltiples RUN consecutivos

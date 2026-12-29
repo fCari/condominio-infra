@@ -1,0 +1,111 @@
+# Pruebas: docker compose -f docker-compose.test.yml run --rm backend-test
+name: condo-assistant-test
+
+x-backend: &backend
+  build:
+    context: .
+    dockerfile: docker/backend.dev.Dockerfile
+  user: "${HOST_UID:-1000}:${HOST_GID:-1000}"
+  working_dir: /app
+  volumes:
+    - ./backend:/app
+    - go-mod-cache:/go/pkg/mod
+  networks: [test]
+
+x-aws-env: &aws-env
+  AWS_REGION: us-east-1
+  AWS_ACCESS_KEY_ID: test
+  AWS_SECRET_ACCESS_KEY: test
+  AWS_ENDPOINT_URL_S3: http://localstack:4566
+  AWS_ENDPOINT_URL_BEDROCK_AGENT: http://mock-bedrock:9000
+  AWS_ENDPOINT_URL_BEDROCK_AGENT_RUNTIME: http://mock-bedrock:9000
+  DOCS_BUCKET: condo-docs-test
+  BEDROCK_KB_ID: MOCKKB0001
+  BEDROCK_DS_ID: MOCKDS0001
+
+services:
+  localstack:
+    image: localstack/localstack:3.8.1
+    environment: {SERVICES: "s3,secretsmanager", DOCS_BUCKET: condo-docs-test}
+    volumes:
+      - ./docker/localstack/init-aws.sh:/etc/localstack/init/ready.d/init-aws.sh:ro
+      - ./knowledge-docs:/seed/knowledge-docs:ro
+    networks: [test]
+    healthcheck:
+      test: ["CMD-SHELL", "awslocal s3api head-object --bucket condo-docs-test --key docs/.ready"]
+      interval: 5s
+      timeout: 5s
+      retries: 40
+      start_period: 10s
+
+  mock-bedrock:
+    build: ./docker/mock-bedrock
+    environment:
+      <<: *aws-env
+      S3_ENDPOINT: http://localstack:4566
+      MOCK_JOB_DELAY: "1"
+    networks: [test]
+    depends_on:
+      localstack: {condition: service_healthy}
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request;urllib.request.urlopen('http://127.0.0.1:9000/health')"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+
+  # Unitarias + handlers + integración del adapter S3 (build tag "integration")
+  backend-test:
+    <<: *backend
+    environment: *aws-env
+    command: ["sh", "-c", "go mod tidy && go vet ./... && go test -tags=integration -cover ./..."]
+    depends_on:
+      localstack: {condition: service_healthy}
+      mock-bedrock: {condition: service_healthy}
+
+  frontend-test:
+    build:
+      context: .
+      dockerfile: docker/frontend.dev.Dockerfile
+    user: "${HOST_UID:-1000}:${HOST_GID:-1000}"
+    volumes:
+      - ./frontend:/app
+      - frontend-node-modules:/app/node_modules
+    command: ["sh", "-c", "npm install --no-audit --no-fund && npx ng test --watch=false --browsers=ChromeHeadlessNoSandbox"]
+    networks: [test]
+
+  # API real (código del backend) para el test e2e
+  api-e2e:
+    <<: *backend
+    environment:
+      <<: *aws-env
+      APP_ENV: dev
+      BEDROCK_MODE: mock
+      JWT_SECRET: e2e-secret-e2e-secret-e2e-secret-123456
+    command: ["sh", "-c", "go mod tidy && go run ./cmd/api"]
+    depends_on:
+      localstack: {condition: service_healthy}
+      mock-bedrock: {condition: service_healthy}
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/health"]
+      interval: 3s
+      timeout: 3s
+      retries: 60
+      start_period: 15s
+
+  # consultar -> subir -> sincronizar -> repetir
+  e2e:
+    image: alpine:3.21.3
+    command: ["sh", "-c", "apk add --no-cache curl jq >/dev/null && sh /tests/e2e.sh"]
+    environment: {API: "http://api-e2e:8080"}
+    volumes:
+      - ./backend/tests:/tests:ro
+    networks: [test]
+    depends_on:
+      api-e2e: {condition: service_healthy}
+
+networks:
+  test:
+
+volumes:
+  go-mod-cache:
+  frontend-node-modules:

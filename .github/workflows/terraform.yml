@@ -1,0 +1,69 @@
+name: terraform
+# Pipeline 1 · Infraestructura. PR: fmt + validate + plan (comentado). Merge a main: apply tras aprobación manual (environment "production").
+on:
+  pull_request:
+    paths: ["terraform/**", "Makefile", "docker-compose.tools.yml", ".github/workflows/terraform.yml"]
+  push:
+    branches: [main]
+    paths: ["terraform/**"]
+
+permissions:
+  id-token: write       # OIDC → sin access keys permanentes
+  contents: read
+  pull-requests: write  # comentar el plan
+
+env:
+  AWS_REGION: us-east-1
+  TF_IN_AUTOMATION: "true"
+
+concurrency:
+  group: terraform-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_TF_PLAN_ROLE_ARN }}   # rol de solo lectura (bootstrap)
+          aws-region: ${{ env.AWS_REGION }}
+      - name: Preparar tfvars (sin secretos) desde variable del repo
+        run: printf '%s\n' '${{ vars.TF_VARS_DEV }}' > terraform/envs/dev.tfvars
+      - run: make tf-fmt-check
+      - run: make tf-validate
+      - run: make tf-init BACKEND_BUCKET=${{ vars.TF_STATE_BUCKET }}
+      - run: make tf-plan
+      - name: Plan en texto
+        run: docker compose -f docker-compose.tools.yml run --rm -T terraform show -no-color tfplan > plan.txt
+        env:
+          AWS_DIR: ${{ github.workspace }}/.docker/aws-empty
+      - name: Comentar plan en el PR
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('fs');
+            let plan = fs.readFileSync('plan.txt', 'utf8');
+            if (plan.length > 60000) plan = plan.slice(0, 60000) + '\n… (truncado)';
+            await github.rest.issues.createComment({
+              owner: context.repo.owner, repo: context.repo.repo, issue_number: context.issue.number,
+              body: '### Terraform plan\n<details><summary>Ver plan</summary>\n\n```\n' + plan + '\n```\n</details>'
+            });
+
+  apply:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    environment: production      # protegido: requiere aprobación manual de revisores
+    steps:
+      - uses: actions/checkout@v4
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_TF_APPLY_ROLE_ARN }}   # sub = environment:production
+          aws-region: ${{ env.AWS_REGION }}
+      - run: printf '%s\n' '${{ vars.TF_VARS_DEV }}' > terraform/envs/dev.tfvars
+      - run: make tf-validate
+      - run: make tf-init BACKEND_BUCKET=${{ vars.TF_STATE_BUCKET }}
+      - run: make tf-plan
+      - run: make tf-apply

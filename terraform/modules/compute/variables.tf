@@ -1,0 +1,16 @@
+variable "name" { type = string }
+variable "region" { type = string }
+variable "subnet_ids" { type = list(string) }
+variable "security_group_id" { type = string }
+variable "execution_role_arn" { type = string }
+variable "task_role_arn" { type = string }
+variable "secret_arn" { type = string }
+variable "cpu_architecture" { type = string }
+variable "image_tag" { type = string }
+variable "desired_count" { type = number }
+variable "log_retention_days" { type = number }
+variable "app_port" { type = number }
+variable "docs_bucket" { type = string }
+variable "knowledge_base_id" { type = string }
+variable "data_source_id" { type = string }
+variable "model_arn" { type = string }

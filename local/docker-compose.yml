@@ -1,0 +1,87 @@
+name: condominio
+
+services:
+  localstack:
+    image: localstack/localstack:3.8.1
+    environment:
+      SERVICES: s3,secretsmanager
+      DOCS_BUCKET: condo-docs-fast-local
+      DEBUG: "0"
+    volumes:
+      - ./localstack/init-aws.sh:/etc/localstack/init/ready.d/init-aws.sh:ro
+      - ../knowledge-docs:/seed/knowledge-docs:ro
+    networks: [condo-fast]
+    healthcheck:
+      test: ["CMD-SHELL", "awslocal s3api head-object --bucket $${DOCS_BUCKET} --key docs/.ready"]
+      interval: 5s
+      timeout: 5s
+      retries: 40
+      start_period: 10s
+
+  mock-bedrock:
+    build: ./mock-bedrock
+    environment:
+      S3_ENDPOINT: http://localstack:4566
+      AWS_ACCESS_KEY_ID: test
+      AWS_SECRET_ACCESS_KEY: test
+      AWS_REGION: us-east-1
+      DOCS_BUCKET: condo-docs-fast-local
+      BEDROCK_KB_ID: MOCKKB0001
+      BEDROCK_DS_ID: MOCKDS0001
+      MOCK_JOB_DELAY: "3"
+    read_only: true
+    tmpfs: [/tmp]
+    networks: [condo-fast]
+    depends_on:
+      localstack:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request;urllib.request.urlopen('http://127.0.0.1:9000/health')"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+      start_period: 5s
+
+  backend:
+    build:
+      context: ${BACKEND_PATH:-../../condominio-backend}
+      dockerfile: Dockerfile
+    environment:
+      APP_ENV: dev
+      LOG_LEVEL: info
+      BEDROCK_MODE: mock
+      JWT_SECRET: dev-only-secret-change-me-0123456789abcdef
+      AWS_REGION: us-east-1
+      AWS_ACCESS_KEY_ID: test
+      AWS_SECRET_ACCESS_KEY: test
+      AWS_ENDPOINT_URL_S3: http://localstack:4566
+      AWS_ENDPOINT_URL_BEDROCK_AGENT: http://mock-bedrock:9000
+      AWS_ENDPOINT_URL_BEDROCK_AGENT_RUNTIME: http://mock-bedrock:9000
+      DOCS_BUCKET: condo-docs-fast-local
+      BEDROCK_KB_ID: MOCKKB0001
+      BEDROCK_DS_ID: MOCKDS0001
+    ports:
+      - "8080:8080"
+    networks: [condo-fast]
+    depends_on:
+      localstack:
+        condition: service_healthy
+      mock-bedrock:
+        condition: service_healthy
+
+  frontend-next:
+    build:
+      context: ${FRONTEND_PATH:-../../condominio-frontend}
+      dockerfile: Dockerfile
+    environment:
+      NODE_ENV: development
+      API_URL: http://backend:8080
+    ports:
+      - "4200:4200"
+    networks: [condo-fast]
+    depends_on:
+      backend:
+        condition: service_healthy
+
+networks:
+  condo-fast:

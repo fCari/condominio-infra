@@ -1,0 +1,12 @@
+variable "name" { type = string }
+variable "region" { type = string }
+variable "account_id" { type = string }
+variable "docs_bucket_arn" { type = string }
+variable "knowledge_base_arn" { type = string }
+variable "model_id" { type = string }
+variable "github_repository" { type = string }
+variable "github_oidc_provider_arn" { type = string }
+variable "ecr_repository_name" { type = string }
+variable "ecs_cluster_name" { type = string }
+variable "ecs_service_name" { type = string }
+variable "log_group_name" { type = string }

@@ -1,0 +1,57 @@
+# Herramientas efímeras: nada se instala en el host.
+# Credenciales AWS: variables de entorno (CI/OIDC) o ~/.aws en solo lectura. Nunca dentro de imágenes.
+name: condo-tools
+
+x-aws-env: &aws-env
+  AWS_ACCESS_KEY_ID:
+  AWS_SECRET_ACCESS_KEY:
+  AWS_SESSION_TOKEN:
+  AWS_REGION: ${AWS_REGION:-us-east-1}
+  AWS_DEFAULT_REGION: ${AWS_REGION:-us-east-1}
+  AWS_PROFILE:
+  AWS_SHARED_CREDENTIALS_FILE: /aws/credentials
+  AWS_CONFIG_FILE: /aws/config
+
+services:
+  terraform:
+    image: hashicorp/terraform:1.11.4
+    working_dir: /infra
+    environment:
+      <<: *aws-env
+      TF_IN_AUTOMATION: ${TF_IN_AUTOMATION:-}
+      TF_INPUT: "0"
+    volumes:
+      - ./terraform:/infra
+      - ${AWS_DIR}:/aws:ro
+
+  tflint:
+    image: ghcr.io/terraform-linters/tflint:v0.55.0
+    working_dir: /infra
+    volumes: ["./terraform:/infra"]
+    entrypoint: ["tflint"]
+
+  trivy:
+    image: aquasec/trivy:0.58.1
+    working_dir: /work
+    volumes:
+      - ./:/work:ro
+      - trivy-cache:/root/.cache
+    entrypoint: ["trivy"]
+
+  awscli:
+    image: amazon/aws-cli:2.28.0
+    working_dir: /work
+    environment: *aws-env
+    volumes:
+      - ./:/work
+      - ${AWS_DIR}:/aws:ro
+    entrypoint: ["/bin/bash"]
+
+  hadolint:
+    image: hadolint/hadolint:v2.12.0-alpine
+    working_dir: /work
+    volumes: ["./:/work:ro"]
+    entrypoint: ["hadolint"]
+
+volumes:
+  trivy-cache:

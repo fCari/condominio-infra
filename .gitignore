@@ -1,0 +1,15 @@
+.env
+.env.*
+!.env.example
+*.tfstate
+*.tfstate.*
+*.tfvars
+!*.tfvars.example
+.terraform/
+tfplan
+plan.txt
+crash.log
+.docker/
+__pycache__/
+docs/
+knowledge-docs/

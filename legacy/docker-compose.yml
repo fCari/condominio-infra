@@ -1,0 +1,142 @@
+# Entorno local completo, sin gastar en AWS.
+#   make up                         -> perfil "mock" (LocalStack + mock-bedrock)
+#   docker compose --profile aws up -> backend contra Bedrock/S3 reales (credenciales ~/.aws en solo lectura)
+name: condo-assistant
+
+x-backend-common: &backend-common
+  build:
+    context: .
+    dockerfile: docker/backend.dev.Dockerfile
+  user: "${HOST_UID:-1000}:${HOST_GID:-1000}"
+  working_dir: /app
+  volumes:
+    - ./backend:/app
+    - go-mod-cache:/go/pkg/mod
+  ports:
+    - "8080:8080"
+  networks: [condo]
+  healthcheck:
+    test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/health"]
+    interval: 5s
+    timeout: 3s
+    retries: 30
+    start_period: 20s
+
+services:
+  localstack:
+    profiles: [mock]
+    image: localstack/localstack:3.8.1
+    environment:
+      SERVICES: s3,secretsmanager
+      DOCS_BUCKET: ${DOCS_BUCKET:-condo-docs-local}
+      DEBUG: "0"
+    volumes:
+      - ./docker/localstack/init-aws.sh:/etc/localstack/init/ready.d/init-aws.sh:ro
+      - ./knowledge-docs:/seed/knowledge-docs:ro
+    networks: [condo]
+    healthcheck:
+      test: ["CMD-SHELL", "awslocal s3api head-object --bucket $${DOCS_BUCKET} --key docs/.ready"]
+      interval: 5s
+      timeout: 5s
+      retries: 40
+      start_period: 10s
+
+  mock-bedrock:
+    profiles: [mock]
+    build: ./docker/mock-bedrock
+    environment:
+      S3_ENDPOINT: http://localstack:4566
+      AWS_ACCESS_KEY_ID: test
+      AWS_SECRET_ACCESS_KEY: test
+      AWS_REGION: ${AWS_REGION:-us-east-1}
+      DOCS_BUCKET: ${DOCS_BUCKET:-condo-docs-local}
+      BEDROCK_KB_ID: ${BEDROCK_KB_ID:-MOCKKB0001}
+      BEDROCK_DS_ID: ${BEDROCK_DS_ID:-MOCKDS0001}
+      MOCK_JOB_DELAY: "3"
+    read_only: true
+    tmpfs: [/tmp]
+    networks: [condo]
+    depends_on:
+      localstack: {condition: service_healthy}
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request;urllib.request.urlopen('http://127.0.0.1:9000/health')"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+      start_period: 5s
+
+  backend:
+    <<: *backend-common
+    profiles: [mock]
+    environment:
+      APP_ENV: ${APP_ENV:-dev}
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      BEDROCK_MODE: mock
+      JWT_SECRET: ${JWT_SECRET:-dev-only-secret-change-me-0123456789abcdef}
+      AUTH_RESIDENT_HASH: ${AUTH_RESIDENT_HASH:-}
+      AUTH_ADMIN_HASH: ${AUTH_ADMIN_HASH:-}
+      AWS_REGION: ${AWS_REGION:-us-east-1}
+      AWS_ACCESS_KEY_ID: test
+      AWS_SECRET_ACCESS_KEY: test
+      AWS_ENDPOINT_URL_S3: http://localstack:4566
+      AWS_ENDPOINT_URL_BEDROCK_AGENT: http://mock-bedrock:9000
+      AWS_ENDPOINT_URL_BEDROCK_AGENT_RUNTIME: http://mock-bedrock:9000
+      DOCS_BUCKET: ${DOCS_BUCKET:-condo-docs-local}
+      BEDROCK_KB_ID: ${BEDROCK_KB_ID:-MOCKKB0001}
+      BEDROCK_DS_ID: ${BEDROCK_DS_ID:-MOCKDS0001}
+    depends_on:
+      localstack: {condition: service_healthy}
+      mock-bedrock: {condition: service_healthy}
+
+  # Solo pruebas puntuales contra AWS real. Toma el alias "backend" para que el proxy del frontend funcione igual.
+  backend-aws:
+    <<: *backend-common
+    profiles: [aws]
+    environment:
+      APP_ENV: dev
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      BEDROCK_MODE: aws
+      JWT_SECRET: ${JWT_SECRET:-dev-only-secret-change-me-0123456789abcdef}
+      AUTH_RESIDENT_HASH: ${AUTH_RESIDENT_HASH:-}
+      AUTH_ADMIN_HASH: ${AUTH_ADMIN_HASH:-}
+      AWS_REGION: ${AWS_REGION:-us-east-1}
+      AWS_PROFILE: ${AWS_PROFILE:-default}
+      AWS_SHARED_CREDENTIALS_FILE: /aws/credentials
+      AWS_CONFIG_FILE: /aws/config
+      DOCS_BUCKET: ${DOCS_BUCKET:?define DOCS_BUCKET con el bucket real}
+      BEDROCK_KB_ID: ${BEDROCK_KB_ID:?define BEDROCK_KB_ID}
+      BEDROCK_DS_ID: ${BEDROCK_DS_ID:?define BEDROCK_DS_ID}
+      BEDROCK_MODEL_ARN: ${BEDROCK_MODEL_ARN:-}
+    volumes:
+      - ./backend:/app
+      - go-mod-cache:/go/pkg/mod
+      - ${HOME}/.aws:/aws:ro
+    networks:
+      condo:
+        aliases: [backend]
+
+  frontend:
+    build:
+      context: .
+      dockerfile: docker/frontend.dev.Dockerfile
+    user: "${HOST_UID:-1000}:${HOST_GID:-1000}"
+    volumes:
+      - ./frontend:/app
+      - frontend-node-modules:/app/node_modules
+    ports:
+      - "4200:4200"
+    networks: [condo]
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:4200/"]
+      interval: 10s
+      timeout: 3s
+      retries: 60
+      start_period: 60s
+
+networks:
+  condo:
+    name: condo-net
+
+volumes:
+  go-mod-cache:
+  frontend-node-modules:

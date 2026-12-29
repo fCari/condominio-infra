@@ -1,0 +1,5 @@
+$env:ECR_REPOSITORY = "condo-dev-app"
+$env:ECS_CLUSTER = "condo-dev-cluster"
+$env:ECS_SERVICE = "condo-dev-service"
+$env:AWS_REGION = "us-east-1"
+$env:AWS_PROFILE = "dev"
