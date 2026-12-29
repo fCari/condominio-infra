@@ -23,51 +23,42 @@ Completa `terraform/envs/dev.tfvars` y/o `terraform/envs/prod.tfvars` copiando l
 
 ### Ejecutar desde WSL
 
-Necesitas Docker Desktop con integración WSL, GNU Make, AWS CLI v2 y un perfil con permisos para administrar los recursos del proyecto. OIDC es para GitHub Actions; desde tu PC usa el perfil AWS configurado en WSL. En tu WSL, `aws configure list-profiles` mostró `default` y `dev`; por eso los siguientes comandos usan `dev`, no `condo`.
+Necesitas AWS CLI v2, Terraform y un perfil con permisos para administrar los recursos del proyecto. OIDC es para GitHub Actions; desde WSL usa el perfil `dev` que ya está configurado allí.
 
-En la terminal WSL, desde la raíz del proyecto:
+Desde la raíz del proyecto, carga las variables Bash:
 
-    export ECR_REPOSITORY=condo-dev-app
-    export ECS_CLUSTER=condo-dev-cluster
-    export ECS_SERVICE=condo-dev-service
-    export AWS_REGION=us-east-1
-    export AWS_PROFILE=dev
+    source ./local-dev.sh
 
-Las variables `ECR_REPOSITORY`, `ECS_CLUSTER` y `ECS_SERVICE` identifican los recursos para comandos de despliegue de la aplicación. Los comandos `make tf-*` usan `AWS_PROFILE` y `AWS_REGION`; definir ECR/ECS no despliega la aplicación por sí solo.
+El archivo define `AWS_PROFILE`, regiones, nombres de recursos ECR/ECS y `TF_CLI_ARGS_init` con bucket, región y clave de estado. Los valores ECR/ECS solo sirven para comandos de despliegue de la aplicación; por sí solos no la despliegan.
 
-Si quieres comprobar si `dev` usa SSO:
-
-    aws configure get sso_start_url --profile dev
-    aws configure get sso_session --profile dev
-
-Si alguno de esos comandos muestra un valor, inicia o renueva la sesión SSO:
+Si `dev` es un perfil SSO y la sesión venció, inicia sesión. Después comprueba la cuenta:
 
     aws sso login --profile dev
-
-Exporta las credenciales del perfil para que Docker Compose pueda pasarlas al contenedor de Terraform y verifica la identidad:
-
-    eval "$(aws configure export-credentials --profile dev --format env)"
     aws sts get-caller-identity
 
-El último comando debe mostrar la cuenta AWS esperada. No guardes credenciales en archivos del proyecto. No necesitas configurar `AWS_DEPLOY_ROLE_ARN` en tu PC. El archivo `local-dev.ps1` es solo para PowerShell; no lo cargues desde WSL.
+Si `dev` no usa SSO, omite `aws sso login`. Desde la raíz, ejecuta Terraform así:
 
-### Ejecutar Terraform directamente desde PowerShell
-
-Si ejecutas `terraform` directamente (sin `make`), abre PowerShell en `terraform/`. Define el perfil y la región; si `dev` usa SSO y la sesión venció, inicia sesión. Comprueba que sea la cuenta esperada:
-
-    $env:AWS_PROFILE = "dev"
-    $env:AWS_REGION = "us-east-1"
-    $env:AWS_DEFAULT_REGION = "us-east-1"
-    aws sso login --profile dev
-    aws sts get-caller-identity --profile dev
-
-`aws sso login` solo aplica a perfiles SSO; omítelo si `dev` no usa SSO. `terraform init` también necesita recibir el nombre real del bucket de estado. No respondas `yes` al prompt `bucket`: especifica el bucket con `-backend-config`:
-
-    terraform init -reconfigure -backend-config="bucket=condo-tfstate-<account-id>" -backend-config="region=us-east-1" -backend-config="key=condo-assistant/terraform.tfstate"
+    cd terraform
+    terraform init -reconfigure
     terraform plan -var-file="envs/dev.tfvars" -out=tfplan
     terraform apply tfplan
 
-Reemplaza `<account-id>` por tu ID de cuenta y confirma que el bucket ya exista. Para prod usa `envs/prod.tfvars` y la clave `condo-assistant/prod/terraform.tfstate`.
+El bucket configurado en `local-dev.sh` debe existir. Si el nombre real es diferente, corrígelo en ese archivo. No necesitas configurar `AWS_DEPLOY_ROLE_ARN` en WSL. `local-dev.ps1` es solo para PowerShell.
+
+### Ejecutar Terraform directamente desde PowerShell
+
+El archivo local `local-dev.ps1` define el perfil, las regiones y `TF_CLI_ARGS_init`, que entrega a `terraform init` el bucket S3, la región y la clave de estado. Cárgalo desde la raíz del proyecto:
+
+    . .\local-dev.ps1
+    aws sts get-caller-identity --profile dev
+
+Si el perfil `dev` usa SSO y la sesión venció, ejecuta `aws sso login --profile dev` antes de verificar la identidad. Luego, desde `terraform/`, ejecuta:
+
+    terraform init -reconfigure
+    terraform plan -var-file="envs/dev.tfvars" -out=tfplan
+    terraform apply tfplan
+
+El bucket configurado en `local-dev.ps1` debe existir en tu cuenta. No escribas `yes` cuando Terraform pregunte el nombre del bucket: usa el bucket real creado por el bootstrap. Para prod, configura `TF_CLI_ARGS_init` con la clave `condo-assistant/prod/terraform.tfstate` y planifica con `envs/prod.tfvars`.
 
 Reemplaza `<account-id>` por tu ID de cuenta AWS. Planifica y revisa los cambios antes de aplicar:
 
@@ -104,3 +95,16 @@ En el repositorio GitHub **`condominio-infra`**, abre **Settings → Secrets and
 3. Terraform define un solo contenedor; falta publicar el frontend (por ejemplo, como segundo contenedor o mediante S3 + CloudFront).
 
 Revisa que las instrucciones de `docs/` y el diagrama coincidan con la implementación y los comandos actuales antes de usarlos.
+
+
+
+
+source ./local-dev.sh
+# Solo si el perfil dev usa SSO:
+aws sso login --profile dev
+aws sts get-caller-identity
+
+cd terraform
+terraform init -reconfigure
+terraform plan -var-file="envs/dev.tfvars" -out=tfplan
+terraform apply tfplan
